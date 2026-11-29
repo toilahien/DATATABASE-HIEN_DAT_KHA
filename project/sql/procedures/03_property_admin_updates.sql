@@ -19,14 +19,19 @@ BEGIN
     IF p_listing_type NOT IN ('FOR_SALE', 'FOR_RENT') OR p_asking_price <= 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Choose a valid listing type and a positive asking price';
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM property WHERE property_id=p_property_id) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Property does not exist';
+    END IF;
 
     SELECT listing_type INTO v_listing_type
     FROM property WHERE property_id = p_property_id FOR UPDATE;
-    IF v_listing_type <> p_listing_type AND (
-        EXISTS (SELECT 1 FROM lease WHERE property_id = p_property_id AND status IN ('PENDING', 'ACTIVE'))
-        OR EXISTS (SELECT 1 FROM sale_transaction WHERE property_id = p_property_id AND status IN ('PENDING', 'APPROVED', 'CLOSED'))
+    IF (v_listing_type <> p_listing_type OR EXISTS (
+        SELECT 1 FROM property WHERE property_id=p_property_id AND asking_price <> p_asking_price
+    )) AND (
+        EXISTS (SELECT 1 FROM lease WHERE property_id = p_property_id)
+        OR EXISTS (SELECT 1 FROM sale_transaction WHERE property_id = p_property_id)
     ) THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Listing type cannot change while a lease or sale is open or recorded';
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Listing terms cannot change after transaction history exists';
     END IF;
 
     SET @reims_property_admin_update = 1;
@@ -51,13 +56,16 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM agent WHERE person_id = p_agent_id) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'The selected Agent profile does not exist';
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM property WHERE property_id=p_property_id) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Property does not exist';
+    END IF;
     SELECT agent_id INTO v_current_agent_id
     FROM property WHERE property_id = p_property_id FOR UPDATE;
     IF v_current_agent_id <> p_agent_id AND (
-        EXISTS (SELECT 1 FROM lease WHERE property_id = p_property_id AND status IN ('PENDING', 'ACTIVE'))
-        OR EXISTS (SELECT 1 FROM sale_transaction WHERE property_id = p_property_id AND status IN ('PENDING', 'APPROVED', 'CLOSED'))
+        EXISTS (SELECT 1 FROM lease WHERE property_id = p_property_id)
+        OR EXISTS (SELECT 1 FROM sale_transaction WHERE property_id = p_property_id)
     ) THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Agent assignment cannot change while a lease or sale is open or recorded';
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Agent assignment cannot change after transaction history exists';
     END IF;
 
     SET @reims_property_admin_update = 1;

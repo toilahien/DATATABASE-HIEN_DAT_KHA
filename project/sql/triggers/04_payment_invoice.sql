@@ -13,22 +13,32 @@ BEGIN
     DECLARE v_rent DECIMAL(15,2);
     DECLARE v_status VARCHAR(20);
     DECLARE v_month DATE;
+    DECLARE v_payment_day TINYINT UNSIGNED;
+    DECLARE v_terminated_at DATE;
+    DECLARE v_expected_start DATE;
+    DECLARE v_expected_end DATE;
+    DECLARE v_expected_amount DECIMAL(15,2);
+    DECLARE v_expected_due DATE;
 
-    SELECT start_date, end_date, monthly_rent, status
-    INTO v_start, v_end, v_rent, v_status
+    SELECT start_date, end_date, monthly_rent, payment_day, status, terminated_at
+    INTO v_start, v_end, v_rent, v_payment_day, v_status, v_terminated_at
     FROM lease WHERE lease_id = NEW.lease_id;
 
     SET v_month = STR_TO_DATE(CONCAT(YEAR(NEW.period_start), '-', LPAD(MONTH(NEW.period_start), 2, '0'), '-01'), '%Y-%m-%d');
+    SET v_expected_start = GREATEST(v_start, v_month);
+    SET v_expected_end = LEAST(COALESCE(v_terminated_at, v_end), LAST_DAY(v_month));
+    SET v_expected_amount = ROUND(v_rent * (DATEDIFF(v_expected_end, v_expected_start) + 1) / DAY(LAST_DAY(v_month)), 2);
+    SET v_expected_due = LEAST(v_expected_end, GREATEST(v_expected_start,
+        DATE_ADD(v_month, INTERVAL (LEAST(v_payment_day, DAY(LAST_DAY(v_month))) - 1) DAY)));
     IF NEW.status <> 'ISSUED' OR NEW.amount_paid <> 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'New invoices must be ISSUED with zero paid';
     ELSEIF v_status NOT IN ('ACTIVE', 'TERMINATED', 'EXPIRED') THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invoices require an approved lease';
-    ELSEIF NEW.period_start <> GREATEST(v_start, v_month)
-       OR NEW.period_end <> LEAST(v_end, LAST_DAY(v_month))
-       OR NEW.amount_due <> v_rent THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invoice period and amount must match one lease month';
-    ELSEIF NEW.issue_date > CURRENT_DATE THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'An invoice cannot be issued in the future';
+    ELSEIF v_expected_start > CURRENT_DATE OR NEW.period_start <> v_expected_start
+       OR NEW.period_end <> v_expected_end OR NEW.amount_due <> v_expected_amount THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invoice period and prorated amount must match the lease month';
+    ELSEIF NEW.issue_date <> v_expected_start OR NEW.issue_date > CURRENT_DATE OR NEW.due_date <> v_expected_due THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invoice issue or due date is invalid';
     END IF;
 END$$
 
@@ -50,7 +60,7 @@ BEGIN
 
     IF NEW.status <> OLD.status THEN
         IF OLD.status <> 'ISSUED' OR NEW.status <> 'VOID' OR OLD.amount_paid <> 0
-           OR EXISTS (SELECT 1 FROM payment WHERE invoice_id = OLD.invoice_id) THEN
+           OR EXISTS (SELECT 1 FROM payment WHERE invoice_id = OLD.invoice_id AND status = 'POSTED') THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only an unpaid invoice with no payment history can be voided';
         END IF;
     END IF;
@@ -73,6 +83,7 @@ BEGIN
     DECLARE v_amount_due DECIMAL(15,2);
     DECLARE v_amount_paid DECIMAL(15,2);
     DECLARE v_invoice_status VARCHAR(20);
+    DECLARE v_invoice_issue_date DATE;
     DECLARE v_lease_start DATE;
     DECLARE v_lease_status VARCHAR(20);
     DECLARE v_deposit_amount DECIMAL(15,2);
@@ -84,23 +95,12 @@ BEGIN
 
     IF NEW.status <> 'POSTED' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'New payment records must be POSTED';
+    ELSEIF NEW.reversed_at IS NOT NULL OR NEW.reversed_by_account_id IS NOT NULL OR NEW.reversal_reason IS NOT NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'New payment records cannot contain reversal metadata';
     ELSEIF NEW.payment_date > CURRENT_DATE THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A payment cannot be recorded with a future date';
     ELSEIF NEW.payment_date < v_lease_start OR v_lease_status NOT IN ('ACTIVE', 'TERMINATED', 'EXPIRED') THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Payments require an approved lease and cannot predate its start';
-    END IF;
-
-    IF EXISTS (
-        SELECT 1 FROM payment p
-        WHERE p.lease_id = NEW.lease_id
-          AND p.invoice_id <=> NEW.invoice_id
-          AND p.payment_date = NEW.payment_date
-          AND p.amount = NEW.amount
-          AND p.payment_type = NEW.payment_type
-          AND p.payment_method <=> NEW.payment_method
-          AND p.reference_code <=> NEW.reference_code
-    ) THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'An identical payment already exists; check its transaction reference';
     END IF;
 
     IF NEW.payment_type = 'RENT' AND NEW.invoice_id IS NULL THEN
@@ -113,16 +113,30 @@ BEGIN
         ELSEIF NEW.amount > v_deposit_amount - v_deposit_paid THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Deposit receipt exceeds the lease deposit balance';
         END IF;
-    ELSEIF NEW.payment_type = 'REFUND' AND NEW.invoice_id IS NULL
-       AND NEW.amount > v_deposit_paid THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Deposit refund exceeds the deposit currently held';
+    ELSEIF NEW.payment_type = 'REFUND' AND NEW.invoice_id IS NULL THEN
+        IF v_lease_status NOT IN ('TERMINATED', 'EXPIRED') THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A deposit can only be refunded after a lease ends';
+        ELSEIF NEW.amount > v_deposit_paid THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Deposit refund exceeds the deposit currently held';
+        ELSEIF EXISTS (
+            SELECT 1 FROM rental_invoice i
+            WHERE i.lease_id = NEW.lease_id AND i.status = 'ISSUED'
+              AND i.amount_paid < i.amount_due
+        ) THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Settle outstanding rent invoices before refunding the deposit';
+        ELSEIF EXISTS (
+            SELECT 1 FROM maintenance_request m
+            WHERE m.lease_id=NEW.lease_id AND m.status IN ('PENDING','IN_PROGRESS')
+        ) THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Resolve or cancel open maintenance requests before refunding the deposit';
+        END IF;
     ELSEIF NEW.payment_type = 'FEE' AND NEW.invoice_id IS NOT NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Fees cannot reference a rent invoice';
     END IF;
 
     IF NEW.invoice_id IS NOT NULL THEN
-        SELECT lease_id, amount_due, amount_paid, status
-        INTO v_invoice_lease, v_amount_due, v_amount_paid, v_invoice_status
+        SELECT lease_id, amount_due, amount_paid, status, issue_date
+        INTO v_invoice_lease, v_amount_due, v_amount_paid, v_invoice_status, v_invoice_issue_date
         FROM rental_invoice WHERE invoice_id = NEW.invoice_id FOR UPDATE;
 
         IF v_invoice_status <> 'ISSUED' OR v_invoice_lease <> NEW.lease_id THEN
@@ -133,6 +147,8 @@ BEGIN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Refund exceeds the amount paid on this invoice';
         ELSEIF NEW.payment_type NOT IN ('RENT', 'REFUND') THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only rent payments or refunds can reference an invoice';
+        ELSEIF NEW.payment_date < v_invoice_issue_date THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Payment date cannot be earlier than invoice issue date';
         END IF;
     END IF;
 END$$
@@ -177,6 +193,11 @@ BEGIN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Payment details are immutable; reverse and record a correction instead';
     ELSEIF OLD.status <> 'POSTED' OR NEW.status <> 'REVERSED' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A posted payment can only be reversed once';
+    ELSEIF NEW.reversed_at IS NULL OR NEW.reversed_at > CURRENT_TIMESTAMP
+       OR NEW.reversal_reason IS NULL OR CHAR_LENGTH(TRIM(NEW.reversal_reason)) = 0
+       OR NOT EXISTS (SELECT 1 FROM user_account WHERE account_id=NEW.reversed_by_account_id
+                      AND actor_role='ADMIN' AND is_active=TRUE) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Reversal requires an active Admin, timestamp, and reason';
     END IF;
 END$$
 

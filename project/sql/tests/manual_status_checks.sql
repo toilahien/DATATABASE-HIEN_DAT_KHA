@@ -66,7 +66,8 @@ VALUES
      500000.00, 'PENDING');
 SET @test_request_id = LAST_INSERT_ID();
 UPDATE maintenance_request SET status = 'IN_PROGRESS',
-    reviewed_by_account_id = @test_admin_account_id, reviewed_at = NOW()
+    reviewed_by_account_id = @test_admin_account_id, reviewed_at = NOW(),
+    started_by_account_id = @test_admin_account_id, started_at = NOW()
 WHERE request_id = @test_request_id;
 SELECT p.property_id, p.status AS property_status,
        m.request_id, m.status AS maintenance_status
@@ -78,7 +79,7 @@ WHERE p.property_id = @test_property_id
 
 -- C3: Complete maintenance while the lease is active; the property should return to LEASED.
 UPDATE maintenance_request
-SET status = 'COMPLETED', resolved_at = NOW(),
+SET status = 'COMPLETED', actual_cost = 500000.00, resolved_at = NOW(),
     reviewed_by_account_id = @test_admin_account_id, reviewed_at = NOW()
 WHERE request_id = @test_request_id;
 SELECT p.property_id, p.status AS property_status,
@@ -90,7 +91,8 @@ WHERE p.property_id = @test_property_id
   AND m.request_id = @test_request_id;
 
 -- C4: End the lease; with no active maintenance the property should become AVAILABLE.
-UPDATE lease SET status = 'TERMINATED' WHERE lease_id = @test_lease_id;
+UPDATE lease SET status = 'TERMINATED',terminated_at=CURRENT_DATE,
+    terminated_by_account_id=@test_admin_account_id WHERE lease_id = @test_lease_id;
 SELECT p.property_id, p.status AS property_status,
        l.lease_id, l.status AS lease_status
 FROM property p
@@ -131,11 +133,10 @@ SELECT @test_sale_property_id AS for_sale_property_id,
 -- After capturing the error, run: ROLLBACK;
 
 -- ============================================================
--- E: Try to activate a second lease for the same property.
+-- E: Try to submit a second lease for an already leased property.
 -- ============================================================
 -- Run this after rolling back the previous test. Run one statement at a time.
--- The second activation should be rejected because the property is already LEASED;
--- uq_one_active_lease_per_property remains a final database backstop.
+-- The insert should be rejected because the property is not AVAILABLE.
 START TRANSACTION;
 SELECT MIN(person_id) INTO @test_tenant_id FROM tenant;
 SELECT MIN(person_id) INTO @test_agent_id FROM agent;
@@ -154,6 +155,11 @@ VALUES
      @test_tenant_id, @test_agent_id);
 SET @test_first_lease_id = LAST_INSERT_ID();
 
+UPDATE lease SET status = 'ACTIVE',reviewed_by_account_id=@test_admin_account_id,reviewed_at=NOW()
+WHERE lease_id = @test_first_lease_id;
+SELECT @test_rental_property_id AS rental_property_id,@test_first_lease_id AS active_lease_id;
+
+-- This insert should be rejected because the property is already LEASED:
 INSERT INTO lease
     (start_date, end_date, monthly_rent, deposit_amount, payment_day,
      status, property_id, tenant_id, agent_id)
@@ -161,15 +167,4 @@ VALUES
     (CURRENT_DATE, DATE_ADD(CURRENT_DATE, INTERVAL 1 YEAR), 10000000.00,
      0, 5, 'PENDING', @test_rental_property_id,
      @test_tenant_id, @test_agent_id);
-SET @test_second_lease_id = LAST_INSERT_ID();
-
-UPDATE lease SET status = 'ACTIVE',reviewed_by_account_id=@test_admin_account_id,reviewed_at=NOW()
-WHERE lease_id = @test_first_lease_id;
-SELECT @test_rental_property_id AS rental_property_id,
-       @test_first_lease_id AS first_lease_id,
-       @test_second_lease_id AS second_lease_id;
-
--- This update should be rejected because the first lease already made the property LEASED:
-UPDATE lease SET status = 'ACTIVE',reviewed_by_account_id=@test_admin_account_id,reviewed_at=NOW()
-WHERE lease_id = @test_second_lease_id;
 -- After capturing the error, run: ROLLBACK;

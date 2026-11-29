@@ -58,11 +58,11 @@ From the project root, run `mysql -u root -p < sql/run_all.sql`. The `SOURCE` ru
 
 - Leases, sales, and maintenance requests start in their request state; lease/sale review and maintenance status changes require an active Admin account. Terminal records cannot be reopened or deleted.
 - Property status changes only through lease, sale, and maintenance workflows. Listing/Agent changes use validated stored procedures.
-- Rental invoice balances and held deposits are maintained by payment triggers. Rent overpayment, excess deposit collection/refunds, exact duplicate payments, future-dated receipts, and edits/deletion of posted ledger rows are rejected.
+- Rental invoice balances and held deposits are maintained by payment triggers. Rent overpayment, excess deposit collection/refunds, reused idempotency keys or bank references, future-dated receipts, and edits/deletion of posted ledger rows are rejected. Separate legitimate payments on the same date and for the same amount are allowed.
 - Sale commissions are calculated only when an approved sale closes; transaction terms are then immutable.
 
 These triggers enforce data consistency; they do not authenticate the MySQL client. Review checks verify that the supplied reviewer account is an active Admin, but the current Flask setup uses one shared database login. Keep that database credential private; production deployments should use a restricted service account and keep actor authorization in the application.
 
 ## Existing database with data
 
-Do not run `sql/00_init.sql` or `sql/run_all.sql` on a database whose data you need to preserve. Back up first, then run the one-time migration `sql/migrations/01_harden_existing_schema.sql`. After it succeeds, recreate triggers 01–08, views 01–03, and procedures 01–03 in numeric order. The migration carries posted rent receipts/refunds into invoice balances and posted deposits/refunds into lease deposit balances; it stops if those historical balances violate the allowed ranges. Do not run the migration twice.
+Do not run `sql/00_init.sql` or `sql/run_all.sql` on a database whose data you need to preserve. `01_harden_existing_schema.sql` is the earlier migration for the original schema; `02_audit_hardening.sql` upgrades that hardened database with lease termination audit, invoice reissue, payment reversal audit, sale approval history, maintenance completion checks, and notification resolution. Back up first. Each migration is one-time and not safe to rerun. After `02_audit_hardening.sql` succeeds, recreate triggers 01–08, views 01–03, and procedures 01–03 in numeric order. For a fresh install, use `sql/run_all.sql` instead of either migration.

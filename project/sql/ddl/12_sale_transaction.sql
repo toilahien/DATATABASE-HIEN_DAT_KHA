@@ -15,6 +15,8 @@ CREATE TABLE sale_transaction (
     closing_date DATE NULL,
     reviewed_by_account_id BIGINT UNSIGNED NULL,
     reviewed_at DATETIME NULL,
+    approved_by_account_id BIGINT UNSIGNED NULL,
+    approved_at DATETIME NULL,
     active_property_id BIGINT UNSIGNED GENERATED ALWAYS AS
         (CASE WHEN status IN ('PENDING','APPROVED') THEN property_id ELSE NULL END) STORED,
     CONSTRAINT chk_sale_price CHECK (sale_price > 0),
@@ -25,6 +27,7 @@ CREATE TABLE sale_transaction (
     CONSTRAINT fk_sale_buyer FOREIGN KEY (buyer_id) REFERENCES tenant(person_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT fk_sale_agent FOREIGN KEY (agent_id) REFERENCES agent(person_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT fk_sale_reviewer FOREIGN KEY (reviewed_by_account_id) REFERENCES user_account(account_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+    CONSTRAINT fk_sale_approver FOREIGN KEY (approved_by_account_id) REFERENCES user_account(account_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     INDEX ix_sale_status_date (status, contract_date),
     INDEX ix_sale_agent (agent_id)
 ) ENGINE=InnoDB;

@@ -87,7 +87,7 @@ def template_context():
 
 def has_admin_account():
     with db_cursor() as (_, cur):
-        cur.execute("SELECT 1 FROM user_account WHERE actor_role='ADMIN' LIMIT 1")
+        cur.execute("SELECT 1 FROM user_account WHERE actor_role='ADMIN' AND is_active=TRUE LIMIT 1")
         return cur.fetchone() is not None
 
 
@@ -165,7 +165,7 @@ def setup():
             flash("The passwords do not match.", "error")
         else:
             with db_cursor() as (_, cur):
-                cur.execute("SELECT COUNT(*) AS total FROM user_account WHERE actor_role='ADMIN'")
+                cur.execute("SELECT COUNT(*) AS total FROM user_account WHERE actor_role='ADMIN' AND is_active=TRUE")
                 if cur.fetchone()["total"]:
                     return redirect(url_for("login"))
                 cur.execute("INSERT INTO user_account(username,password_hash,actor_role) VALUES(%s,%s,'ADMIN')",
@@ -308,7 +308,10 @@ def dashboard():
                        WHERE l.status='ACTIVE' AND {lease_where}""", lease_args)
         active_leases = cur.fetchone()["total"]
         cur.execute(f"""SELECT COUNT(*) AS total FROM property p WHERE p.listing_type='FOR_SALE'
-                       AND p.status='AVAILABLE' AND {prop_where}""", prop_args)
+                       AND p.status='AVAILABLE'
+                       AND NOT EXISTS (SELECT 1 FROM sale_transaction s
+                                       WHERE s.property_id=p.property_id AND s.status IN ('PENDING','APPROVED'))
+                       AND {prop_where}""", prop_args)
         sale_listings = cur.fetchone()["total"]
         cash_scope = lease_where
         cur.execute(f"""SELECT COALESCE(SUM(CASE WHEN pay.payment_type='REFUND' THEN -pay.amount ELSE pay.amount END),0) AS total FROM payment pay
@@ -516,7 +519,7 @@ def leases():
 @roles_required("ADMIN")
 def update_lease_status(lease_id):
     new_status = request.form.get("status")
-    if new_status not in {"ACTIVE", "REJECTED", "EXPIRED", "TERMINATED"}:
+    if new_status not in {"ACTIVE", "REJECTED", "TERMINATED"}:
         abort(400, description="Invalid lease status.")
     try:
         with db_cursor() as (_, cur):
@@ -525,7 +528,10 @@ def update_lease_status(lease_id):
                                WHERE lease_id=%s AND status='PENDING'""",
                             (new_status,g.current_user["account_id"],lease_id))
             else:
-                cur.execute("UPDATE lease SET status=%s WHERE lease_id=%s AND status='ACTIVE'", (new_status,lease_id))
+                cur.execute("""UPDATE lease SET status='TERMINATED',terminated_at=CURRENT_DATE,
+                                   terminated_by_account_id=%s
+                               WHERE lease_id=%s AND status='ACTIVE'""",
+                            (g.current_user["account_id"],lease_id))
             if cur.rowcount != 1:
                 raise ValueError("The lease is not in a state that allows this action.")
         flash("Lease reviewed and updated.", "success")
@@ -584,13 +590,6 @@ def payments():
                         raise ValueError(f"Payment exceeds the invoice balance ({balance:,.0f} VND).")
                     if payment_type == "REFUND" and amount > invoice_paid:
                         raise ValueError("Refund exceeds the amount previously paid on this invoice.")
-                cur.execute("""SELECT payment_id FROM payment
-                               WHERE lease_id=%s AND invoice_id <=> %s AND payment_date=%s AND amount=%s
-                                 AND payment_type=%s AND payment_method <=> %s AND reference_code <=> %s
-                                 AND status='POSTED' LIMIT 1""",
-                            (lease_id,invoice_id,pay_date,amount,payment_type,method,reference_code))
-                if cur.fetchone():
-                    raise ValueError("An identical payment is already recorded. Check the transaction reference before retrying.")
                 cur.execute("""INSERT INTO payment(lease_id,invoice_id,payment_date,amount,payment_type,
                                                    payment_method,reference_code,idempotency_key)
                                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -671,7 +670,7 @@ def invoices():
 def notifications():
     with db_cursor() as (_, cur):
         call_procedure(cur, "CALL sp_refresh_notifications(%s)", (date.today(),))
-        cur.execute("""SELECT notification_id,notification_type,title,message,is_read,created_at
+        cur.execute("""SELECT notification_id,notification_type,title,message,is_read,is_resolved,created_at
                        FROM notification WHERE account_id=%s
                        ORDER BY is_read,created_at DESC,notification_id DESC LIMIT 300""",
                     (g.current_user["account_id"],))
@@ -761,9 +760,11 @@ def update_sale_status(sale_id):
     try:
         with db_cursor() as (_, cur):
             if new_status in {"APPROVED", "REJECTED"}:
-                cur.execute("""UPDATE sale_transaction SET status=%s,reviewed_by_account_id=%s,reviewed_at=NOW()
+                cur.execute("""UPDATE sale_transaction SET status=%s,reviewed_by_account_id=%s,reviewed_at=NOW(),
+                                   approved_by_account_id=IF(%s='APPROVED',%s,approved_by_account_id),
+                                   approved_at=IF(%s='APPROVED',NOW(),approved_at)
                                WHERE sale_id=%s AND status='PENDING'""",
-                            (new_status,g.current_user["account_id"],sale_id))
+                            (new_status,g.current_user["account_id"],new_status,g.current_user["account_id"],new_status,sale_id))
             elif new_status == "CLOSED":
                 cur.execute("""UPDATE sale_transaction SET status='CLOSED',closing_date=CURRENT_DATE,
                                    reviewed_by_account_id=%s,reviewed_at=NOW()
@@ -838,11 +839,21 @@ def update_maintenance_status(request_id):
         abort(400, description="Invalid maintenance status.")
     try:
         with db_cursor() as (_, cur):
+            actual_cost = None
+            if new_status == "COMPLETED":
+                actual_cost = Decimal(request.form["actual_cost"])
+                if not actual_cost.is_finite() or actual_cost < 0:
+                    raise ValueError("Actual cost must be a non-negative amount.")
             cur.execute("""UPDATE maintenance_request
-                           SET status=%s,resolved_at=IF(%s='COMPLETED',NOW(),NULL),
+                           SET status=%s,
+                               actual_cost=IF(%s='COMPLETED',%s,actual_cost),
+                               started_by_account_id=IF(%s='IN_PROGRESS',%s,started_by_account_id),
+                               started_at=IF(%s='IN_PROGRESS',NOW(),started_at),
+                               resolved_at=IF(%s='COMPLETED',NOW(),NULL),
                                reviewed_by_account_id=%s,reviewed_at=NOW()
                            WHERE request_id=%s""",
-                        (new_status,new_status,g.current_user["account_id"],request_id))
+                        (new_status,new_status,actual_cost,new_status,g.current_user["account_id"],new_status,
+                         new_status,g.current_user["account_id"],request_id))
             if cur.rowcount != 1: raise ValueError("Maintenance request not found.")
         flash("Maintenance request updated.", "success")
     except Exception as exc:

@@ -23,6 +23,10 @@ BEGIN
        OR EXISTS (SELECT 1 FROM commercial_property WHERE property_id = NEW.property_id) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Residential subtype must remain attached to a RESIDENTIAL property';
     END IF;
+    IF EXISTS (SELECT 1 FROM lease WHERE property_id=OLD.property_id)
+       OR EXISTS (SELECT 1 FROM sale_transaction WHERE property_id=OLD.property_id) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Property subtype details are immutable after transaction history exists';
+    END IF;
 END$$
 
 DROP TRIGGER IF EXISTS trg_residential_no_delete$$
@@ -53,6 +57,10 @@ BEGIN
        OR NOT EXISTS (SELECT 1 FROM property WHERE property_id = NEW.property_id AND property_type = 'COMMERCIAL')
        OR EXISTS (SELECT 1 FROM residential_property WHERE property_id = NEW.property_id) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Commercial subtype must remain attached to a COMMERCIAL property';
+    END IF;
+    IF EXISTS (SELECT 1 FROM lease WHERE property_id=OLD.property_id)
+       OR EXISTS (SELECT 1 FROM sale_transaction WHERE property_id=OLD.property_id) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Property subtype details are immutable after transaction history exists';
     END IF;
 END$$
 

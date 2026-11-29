@@ -11,6 +11,7 @@ CREATE TABLE notification (
     invoice_id BIGINT UNSIGNED NULL,
     sale_id BIGINT UNSIGNED NULL,
     is_read BOOLEAN NOT NULL DEFAULT FALSE,
+    is_resolved BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_notification_dedupe UNIQUE (account_id, dedupe_key),
     CONSTRAINT fk_notification_account FOREIGN KEY (account_id) REFERENCES user_account(account_id) ON DELETE CASCADE ON UPDATE CASCADE,

@@ -29,6 +29,7 @@ BEGIN
     DECLARE v_property_id BIGINT;
     DECLARE v_lease_id BIGINT;
     DECLARE v_invoice_id BIGINT UNSIGNED;
+    DECLARE v_invoice_amount DECIMAL(15,2);
     DECLARE v_start DATE;
     DECLARE v_end DATE;
     DECLARE v_rent DECIMAL(15,2);
@@ -108,11 +109,11 @@ BEGIN
         SET i=i+1;
     END WHILE;
 
-    -- Simulate reviewed historical leases through the same approved lifecycle as the UI.
+    -- Historical contracts are approved directly into EXPIRED because their end dates
+    -- are already in the past; current contracts use the normal ACTIVE approval path.
     UPDATE lease
-    SET status='ACTIVE',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW()
+    SET status='EXPIRED',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW()
     WHERE lease_id BETWEEN 1 AND 150 AND status='PENDING';
-    UPDATE lease SET status='TERMINATED' WHERE lease_id BETWEEN 1 AND 150 AND status='ACTIVE';
     UPDATE lease
     SET status='ACTIVE',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW()
     WHERE lease_id BETWEEN 151 AND 300 AND status='PENDING';
@@ -129,14 +130,13 @@ BEGIN
                     WHEN i MOD 2=1 THEN DATE_ADD(l.start_date,INTERVAL 3 DAY)
                     ELSE DATE_ADD(DATE_ADD(l.start_date,INTERVAL 1 MONTH),INTERVAL 3 DAY) END
         INTO v_payment_date FROM lease l WHERE l.lease_id=v_lease_id;
-        SELECT ri.invoice_id INTO v_invoice_id
+        SELECT ri.invoice_id,ri.amount_due INTO v_invoice_id,v_invoice_amount
         FROM rental_invoice ri JOIN lease l ON l.lease_id=ri.lease_id
         WHERE ri.lease_id=v_lease_id
           AND ri.period_start=GREATEST(STR_TO_DATE(CONCAT(YEAR(v_payment_date),'-',LPAD(MONTH(v_payment_date),2,'0'),'-01'),'%Y-%m-%d'),l.start_date)
         LIMIT 1;
-        SELECT monthly_rent INTO v_rent FROM lease WHERE lease_id=v_lease_id;
         INSERT INTO payment(lease_id,invoice_id,payment_date,amount,payment_type,payment_method,reference_code,idempotency_key,status)
-        VALUES(v_lease_id,v_invoice_id,v_payment_date,v_rent,'RENT',
+        VALUES(v_lease_id,v_invoice_id,v_payment_date,v_invoice_amount,'RENT',
                ELT(1+(i MOD 4),'BANK_TRANSFER','CASH','CARD','E_WALLET'),
                CONCAT('DEMO-PAY-',LPAD(i,6,'0')),UUID(),'POSTED');
         SET i=i+1;
@@ -157,7 +157,8 @@ BEGIN
         SET i=i+1;
     END WHILE;
     UPDATE sale_transaction
-    SET status='APPROVED',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW()
+    SET status='APPROVED',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW(),
+        approved_by_account_id=v_reviewer_account_id,approved_at=NOW()
     WHERE status='PENDING' AND property_id BETWEEN 291 AND 300;
     UPDATE sale_transaction
     SET status='CLOSED',closing_date=contract_date,reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW()
@@ -173,10 +174,12 @@ BEGIN
         SET i=i+1;
     END WHILE;
     UPDATE maintenance_request
-    SET status='IN_PROGRESS',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW()
+    SET status='IN_PROGRESS',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW(),
+        started_by_account_id=v_reviewer_account_id,started_at=NOW()
     WHERE request_id BETWEEN 1 AND 10 AND status='PENDING';
     UPDATE maintenance_request
-    SET status='IN_PROGRESS',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW()
+    SET status='IN_PROGRESS',reviewed_by_account_id=v_reviewer_account_id,reviewed_at=NOW(),
+        started_by_account_id=v_reviewer_account_id,started_at=NOW()
     WHERE request_id BETWEEN 11 AND 100 AND status='PENDING';
     UPDATE maintenance_request
     SET status='COMPLETED',actual_cost=500000+(request_id MOD 10)*130000,
