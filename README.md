@@ -85,69 +85,23 @@ The schema uses lowercase `snake_case` identifiers. Subtype relations share thei
 | 13 | `maintenance_request` | `request_id` | Repair workflow and costs |
 | 14 | `notification` | `notification_id` | Account-specific alerts and resolution |
 
-### EER and relationship diagrams
+### EER relationship overview
 
-The following four focused diagrams describe the same 14-table model without placing all relationships in one oversized graph. Entities repeated between diagrams represent the same tables, not additional entities. The diagrams show cardinalities rather than every attribute; the DDL files are the authoritative physical schema.
+[![REIMS EER relationship overview — 14 entities](report/REIMS_EER_overview.svg)](report/REIMS_EER_overview.svg)
 
-**Crow's-foot notation:** `||` = exactly one; `o|` = zero or one; `o{` = zero or many. Solid lines denote shared-key identifying relationships; dashed lines denote non-identifying relationships.
+[Open the full-size vector diagram](report/REIMS_EER_overview.svg) for zooming. The layout is fixed (not automatically arranged by Mermaid), with blue for people/accounts, green for properties, amber for lease/sale transactions and purple for financial records and maintenance/notifications.
 
-#### A. People, accounts and property specialization
+**Notation:** arrows run from the referenced entity to the referencing entity. `1 : N` means exactly one on the referenced side and zero or many on the referencing side; `0..1 : N` means an optional reference. `d` identifies disjoint specialization. Crossings are not relationship junctions.
 
-```mermaid
-erDiagram
-    PERSON ||--o| OWNER : "ISA"
-    PERSON ||--o| AGENT : "ISA"
-    PERSON ||--o| TENANT : "ISA"
-    PERSON o|..o| USER_ACCOUNT : "links"
-    OWNER ||..o{ PROPERTY : "owns"
-    AGENT ||..o{ PROPERTY : "manages"
-    PROPERTY ||--o| RESIDENTIAL_PROPERTY : "ISA"
-    PROPERTY ||--o| COMMERCIAL_PROPERTY : "ISA"
-```
-
-- **PERSON specialization:** disjoint and partial. A person may have no business profile or one of the three profiles. A non-Admin account must match its business profile; Admin has no linked person.
-- **PROPERTY specialization:** disjoint and intended to be total. Each property should have exactly one matching residential or commercial subtype. The UI creates the parent and subtype together; SQL guards prevent incompatible subtypes and transactions with incomplete property profiles. A direct SQL insert can still create an incomplete parent.
-
-#### B. Lease and sale transactions
-
-```mermaid
-erDiagram
-    PROPERTY ||..o{ LEASE : "has"
-    TENANT ||..o{ LEASE : "rents"
-    AGENT ||..o{ LEASE : "handles"
-    PROPERTY ||..o{ SALE_TRANSACTION : "has"
-    TENANT ||..o{ SALE_TRANSACTION : "buys"
-    AGENT ||..o{ SALE_TRANSACTION : "handles"
-```
-
-Each lease or sale references exactly one property, one tenant/buyer and one agent. The one-to-many relationships include historical transactions. Separate conditional unique constraints limit each property to at most one active lease and at most one open sale.
-
-#### C. Rental ledger and maintenance
-
-```mermaid
-erDiagram
-    LEASE ||..o{ RENTAL_INVOICE : "generates"
-    LEASE ||..o{ PAYMENT : "records"
-    RENTAL_INVOICE o|..o{ PAYMENT : "linked to"
-    LEASE ||..o{ MAINTENANCE_REQUEST : "has"
-```
-
-Every payment belongs to a lease. A rent payment must reference an issued invoice from that lease; an invoice reference is optional for a refund and not applicable to deposit or fee entries.
-
-#### D. Notifications
-
-```mermaid
-erDiagram
-    USER_ACCOUNT ||..o{ NOTIFICATION : "receives"
-    RENTAL_INVOICE o|..o{ NOTIFICATION : "relates to"
-    SALE_TRANSACTION o|..o{ NOTIFICATION : "relates to"
-```
-
-Every notification belongs to one account. Invoice and sale references are optional; lease alerts are represented by the notification type and deduplication key rather than a direct lease foreign key.
+- **PERSON:** disjoint, partial specialization into OWNER, AGENT and TENANT; each subtype shares the parent key. A non-Admin account links to its corresponding business profile; Admin has no person link. The account/person relationship is optional one-to-one.
+- **PROPERTY:** disjoint, intended total specialization into RESIDENTIAL_PROPERTY and COMMERCIAL_PROPERTY. The application creates the matching subtype together with the parent. SQL guards prevent incompatible subtypes and transactions involving incomplete profiles, but direct SQL can still create an incomplete parent.
+- **Transactions:** each lease or sale references exactly one property, one tenant/buyer and one agent. Historical records are permitted; conditional unique keys limit active leases and open sales.
+- **Ledger:** every payment belongs to one lease; a rent payment must reference an issued invoice from the same lease. Invoice references are optional for refunds and not applicable to deposit or fee entries.
+- **Notifications:** every notification belongs to an account; invoice/sale references are optional. Lease alerts use notification type and deduplication key, not a direct lease foreign key.
 
 #### Administrative audit relationships
 
-These seven additional foreign keys are shown separately to keep the diagrams readable. Each references `user_account(account_id)`; a record has zero or one account per audit field, and an account can appear in zero or many records per field. Workflow triggers validate the required active Admin account at the relevant transition.
+Seven audit foreign keys reference `user_account(account_id)`. Each record has zero or one account per audit field; an account can appear in zero or many records per field. Workflow triggers validate the active Admin required for the relevant transition.
 
 | Table | Audit foreign keys |
 |---|---|
@@ -156,7 +110,7 @@ These seven additional foreign keys are shown separately to keep the diagrams re
 | `sale_transaction` | `reviewed_by_account_id`, `approved_by_account_id` |
 | `maintenance_request` | `reviewed_by_account_id`, `started_by_account_id` |
 
-Together, diagrams A–D (21 relationships) and the audit table (7 relationships) cover all 28 foreign keys in the physical schema. These are relational views of the EER model; the disjoint and participation constraints are specified explicitly above.
+The overview shows the 21 principal foreign-key relationships (including five subtype keys); this table covers the remaining seven audit relationships. Together they document all 28 foreign keys. The DDL files remain the authoritative physical schema.
 
 ### Relational mapping and normalization
 
