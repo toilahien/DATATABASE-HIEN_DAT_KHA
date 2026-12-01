@@ -66,3 +66,7 @@ These triggers enforce data consistency; they do not authenticate the MySQL clie
 ## Existing database with data
 
 Do not run `sql/00_init.sql` or `sql/run_all.sql` on a database whose data you need to preserve. `01_harden_existing_schema.sql` is the earlier migration for the original schema; `02_audit_hardening.sql` upgrades that hardened database with lease termination audit, invoice reissue, payment reversal audit, sale approval history, maintenance completion checks, and notification resolution. Back up first. Each migration is one-time and not safe to rerun. After `02_audit_hardening.sql` succeeds, recreate triggers 01–08, views 01–03, and procedures 01–03 in numeric order. For a fresh install, use `sql/run_all.sql` instead of either migration.
+
+## December 2026 sample invoices
+
+After `01_data4000.sql` has created the demo leases, run `sql/seed/02_december_invoices.sql` to add up to five missing December 2026 invoices and post up to five matching bank-transfer rent payments for invoices with an open balance. Run it on or after 2026-12-01; run it by 2026-12-31 if the receipts should appear in December cash flow. The seed uses a unique reference code so rerunning it does not duplicate receipts.
